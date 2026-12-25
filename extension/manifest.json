@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "nocturne sign-in",
+  "version": "1.1",
+  "description": "Gives your YouTube session to the nocturne player on this PC. Nothing is sent over the internet.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqcTak2rmrEgke37gZCSP/qUw4knaZIufYzoEAEq0EVG1KmZQ24YgQWWp/XJWh389WCMWDdxxEdCrdzxIdoOdMCwXcZWzNw3SYmGOFWDKotb47VKep0J882CGuijLxYcT2Ysofjvyqq7Gikub+28hWvLPQb4QEN0v7NTZ2rdGC1xJTfC5jDbInVcdZzR24uysi9Gs8JGzwTvr5sABmC43zJ6gyo4ebBZts8WqWz/O7dyzJKRLO8jNAGFhzf5vFJuqxs1nvsTlT2vx5b45O/oJYAZ1KLuhReZd/7YsPwF6Zwl6Cl3MuvBg4uJ/F6w5xX/JVfCtBc/QMHLL1yM6f9SmZwIDAQAB",
+  "permissions": [
+    "cookies",
+    "nativeMessaging",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://*.youtube.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "nocturne sign-in",
+    "default_icon": "icon.png",
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "128": "icon.png"
+  }
+}
