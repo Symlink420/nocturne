@@ -1,54 +1,86 @@
-# nocturne
+<div align="center">
 
-A tiny, fast YouTube Music player for the Windows terminal.
+# ☾ nocturne
 
-- One small `.exe`. No web browser engine, no Python, Node, yt-dlp or ffmpeg.
-- A new song starts in under a second; a song you already played starts at once, offline.
-- A few MB of memory, shown live next to the name, with CPU and network use.
-- Your playlists, liked songs, home page sections, radio and history.
-- Works offline with saved songs, and says so with a warning.
+### YouTube Music in your terminal, in a single 4.6 MB file
+
+**Window up in 0.3 s · new song in under half a second · about 11 MB of RAM while playing**
+
+[**Download for Windows**](https://github.com/Symlink420/nocturne/releases/latest/download/nocturne.exe)
+
+![nocturne playing a song, with the library, the track list and the visualizer](docs/screenshot.png)
+
+</div>
+
+## The numbers
+
+Measured on a desktop PC from 2017 (Intel i7-7700K), in the classic Windows console.
+
+| | |
+| --- | --- |
+| Download | **4.6 MB**, one `.exe`, nothing to install |
+| Start to library on screen | **0.3 s** |
+| New song to first sound | **0.23 to 0.42 s** (6 songs) |
+| Already played song to first sound | **0.013 s**, no network needed |
+| Memory while playing | **11 to 13 MB** (about 2 MB before the first song) |
+| CPU while playing | **0.2 %** |
+| Extra processes | **none**: no browser engine, Python, Node, yt-dlp or ffmpeg |
+| Data for a new song | about **1 MB per minute**, then saved on your PC |
+
+The console window itself added under 2 MB in the same test. Your numbers will
+vary with your PC, connection and song length. The live CPU, memory and network
+figures are always on the top line, so you can check them yourself.
+
+## What you get
+
+- **Your music:** playlists, liked songs, home page sections and search.
+- **Suggestions** that follow what you listen to, and a radio from any song.
+- **Offline:** songs you played are kept. Save a whole list with `d`.
+- **Background shortcuts:** media keys, or `Ctrl+Alt` + `Space` / arrows, from
+  inside a game or any other window. Press `K` to choose your own.
+- **Recently played** and **most played**, kept on your PC.
+- A visualizer, if you want one (`v`).
 
 ## Start
 
-Download `nocturne.exe` from the Releases page and run it.
+1. [Download `nocturne.exe`](https://github.com/Symlink420/nocturne/releases/latest/download/nocturne.exe)
+   and run it. The file is not code signed, so Windows may warn you the first
+   time: **More info**, then **Run anyway**.
+2. Pick how to sign in (run `nocturne.exe login` to change it later):
 
-The first time, pick how to sign in (run `nocturne.exe login` to change it):
+   - **A sign-in window.** Log in once in a separate Chrome, Brave or Edge
+     window. Nothing to install.
+   - **Your own browser.** Add the small extension, no password to type: open
+     `brave://extensions` (or `chrome://`, `edge://`), turn on "Developer mode",
+     "Load unpacked", and pick the folder nocturne shows.
+   - **Firefox.** With your permission, nocturne reads Firefox's youtube.com
+     cookies.
 
-1. **A sign-in window.** Log in once in a separate Chrome, Brave or Edge window.
-   Nothing to install.
-2. **Your own browser.** Add the small extension, no password to type: open
-   `brave://extensions` (or `chrome://`, `edge://`), turn on "Developer mode",
-   "Load unpacked", and pick the folder nocturne shows.
-3. **Firefox.** With your permission, nocturne reads Firefox's youtube.com cookies.
-
-For the lowest memory use, run it in the classic console: `conhost.exe nocturne.exe`
+For the lowest memory use, run it in the classic console:
+`conhost.exe nocturne.exe`
 
 ## Keys
 
 | Key | Action |
 | --- | --- |
-| Enter | open a list / play a song |
-| Space | pause |
-| n / p | next / previous |
-| ← → | seek 5 seconds |
-| + - | volume |
-| f | search |
-| / | filter the current list |
-| [ ] | previous / next library section |
-| r | radio from the current song |
-| z / t | shuffle / repeat |
-| l | like the current song |
-| d | save the current list for offline listening |
-| u | refresh from YouTube |
-| v | visualizer |
-| K (Shift+k) | change the background shortcuts |
-| q | quit |
-
-## In the background
-
-These work while you are in another window: your media keys, plus Ctrl+Alt with
-Space (play/pause), Left/Right (previous/next) and Up/Down (volume). Press `K`
-in nocturne to change them.
+| `Enter` | open a list / play a song |
+| `Space` | pause |
+| `n` / `p` | next / previous |
+| `←` `→` | seek 5 seconds |
+| `+` `-` | volume |
+| `f` | search |
+| `/` | filter the current list, and play only the matches |
+| `Esc` | back |
+| `[` `]` | previous / next library section |
+| `r` | radio: similar songs play next |
+| `z` / `t` | shuffle / repeat |
+| `l` | like the current song |
+| `d` | save the current list for offline listening |
+| `u` | refresh from YouTube |
+| `v` | visualizer |
+| `K` | change the background shortcuts |
+| `?` | all keys |
+| `q` | quit |
 
 ## Privacy
 
@@ -57,12 +89,12 @@ only youtube.com cookies, and they stay on your PC. The session is stored
 unencrypted in `%APPDATA%\nocturne`: do not share that folder. Saved songs are in
 `%LOCALAPPDATA%\nocturne\cache`. `nocturne.exe logout` forgets the session.
 
+## Build
+
+    cargo build --release
+
 ## Disclaimer
 
 Unofficial: not affiliated with or endorsed by YouTube or Google. It relies on
 undocumented YouTube interfaces that can change or stop working at any time, and
 using it may be against YouTube's terms. Use it at your own risk.
-
-## Build
-
-    cargo build --release
