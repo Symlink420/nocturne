@@ -2,9 +2,9 @@
 
 # ☾ nocturne
 
-### YouTube Music in your terminal, in a single 4.6 MB file
+### YouTube Music in your terminal, in a single 5 MB file
 
-**Window up in 0.3 s · new song in under half a second · about 11 MB of RAM while playing**
+**Window up in 0.3 s · new song in about half a second · about 10 MB of RAM while playing**
 
 [**Download for Windows**](https://github.com/Symlink420/nocturne/releases/latest/download/nocturne.exe)
 
@@ -18,11 +18,11 @@ Measured on a desktop PC from 2017 (Intel i7-7700K), in the classic Windows cons
 
 | | |
 | --- | --- |
-| Download | **4.6 MB**, one `.exe`, nothing to install |
+| Download | **5 MB**, one `.exe`, nothing to install |
 | Start to library on screen | **0.3 s** |
-| New song to first sound | **0.23 to 0.42 s** (6 songs) |
+| New song to first sound | **0.26 to 0.53 s** (3 songs) |
 | Already played song to first sound | **0.013 s**, no network needed |
-| Memory while playing | **11 to 13 MB** (about 2 MB before the first song) |
+| Memory while playing | **8 to 13 MB** (about 2 MB before the first song) |
 | CPU while playing | **0.2 %** |
 | Extra processes | **none**: no browser engine, Python, Node, yt-dlp or ffmpeg |
 | Data for a new song | about **1 MB per minute**, then saved on your PC |
@@ -33,6 +33,10 @@ figures are always on the top line, so you can check them yourself.
 
 ## What you get
 
+- **Good sound:** the Opus stream YouTube's own web player normally uses (about
+  130 to 160 kbps), decoded by the official Opus library. If your sound output
+  is not at 48 kHz, it is converted with a high-quality filter. YouTube Premium's
+  256 kbps streams are not available to nocturne.
 - **Your music:** playlists, liked songs, home page sections and search.
 - **Suggestions** that follow what you listen to, and a radio from any song.
 - **Offline:** songs you played are kept. Save a whole list with `d`.
@@ -91,7 +95,11 @@ unencrypted in `%APPDATA%\nocturne`: do not share that folder. Saved songs are i
 
 ## Build
 
+Needs Rust, the Visual Studio C++ build tools and CMake (for the Opus decoder).
+
     cargo build --release
+
+Third party license: [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## Disclaimer
 

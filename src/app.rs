@@ -581,7 +581,7 @@ impl App {
         let ids: Vec<String> = self
             .tracks
             .iter()
-            .filter(|t| !store::has_song(&t.id))
+            .filter(|t| store::best_song(&t.id).is_none())
             .map(|t| t.id.clone())
             .collect();
         if online::offline() {

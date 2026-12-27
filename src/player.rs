@@ -2,11 +2,15 @@
 use anyhow::{anyhow, bail, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::{json, Value};
-use crate::{api, stats, store};
+use crate::{
+    api,
+    audio::{self, Opus, Resampler},
+    online, stats, store,
+};
 use std::{
     collections::{HashMap, VecDeque},
     fs::File,
-    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
@@ -17,7 +21,7 @@ use std::{
 };
 use symphonia::core::{
     audio::SampleBuffer,
-    codecs::{CodecParameters, DecoderOptions, CODEC_TYPE_AAC},
+    codecs::{CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_OPUS},
     errors::Error as MediaError,
     formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo},
     io::{MediaSource, MediaSourceStream},
@@ -47,6 +51,8 @@ struct Shared {
 #[derive(Clone)]
 struct Source {
     url: String,
+    /// "webm" (Opus) or "m4a" (AAC).
+    kind: &'static str,
     secs: u32,
     agent: String,
     at: Instant,
@@ -203,9 +209,12 @@ fn ask(id: &str, (name, version, agent, device): (&str, &str, &str, &str)) -> Re
         .into_string()?;
     stats::downloaded(answer.len());
     let answer: Value = serde_json::from_str(&answer)?;
-    let audio = answer["streamingData"]["adaptiveFormats"]
-        .as_array()
-        .and_then(|all| all.iter().find(|f| f["itag"] == 140))
+    // Opus 160k is what YouTube's own web player uses; AAC 128k if a song lacks it.
+    let formats = answer["streamingData"]["adaptiveFormats"].as_array();
+    let pick = |itag: u64| formats.and_then(|all| all.iter().find(|f| f["itag"] == itag && f["url"].is_string()));
+    let (audio, kind) = pick(251)
+        .map(|f| (f, "webm"))
+        .or_else(|| pick(140).map(|f| (f, "m4a")))
         .ok_or_else(|| anyhow!("no direct audio"))?;
     let url = audio["url"].as_str().ok_or_else(|| anyhow!("no direct link"))?;
     let len: u64 = audio["contentLength"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -221,7 +230,7 @@ fn ask(id: &str, (name, version, agent, device): (&str, &str, &str, &str)) -> Re
     }
     let millis: u64 = audio["approxDurationMs"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0);
     let secs = (millis / 1000) as u32;
-    Ok(Source { url: url.into(), secs, agent: agent.into(), at: Instant::now() })
+    Ok(Source { url: url.into(), kind, secs, agent: agent.into(), at: Instant::now() })
 }
 
 /// A direct audio URL for a song (cached).
@@ -250,6 +259,43 @@ struct HttpSource {
     len: u64,
     /// Seeking makes the MP4 reader scan the whole file first, so only on demand.
     seekable: bool,
+    save: Option<Saving>,
+}
+
+/// A copy of the file being made from the chunks as they arrive; it is kept
+/// only if every byte came through, in order.
+struct Saving {
+    id: String,
+    file: File,
+    partial: PathBuf,
+    path: PathBuf,
+    written: u64,
+    done: bool,
+}
+
+impl Saving {
+    fn new(id: &str, kind: &str) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = store::song_path(id, kind)?;
+        let partial = path.with_extension(format!("{}-{}.part", std::process::id(), NEXT.fetch_add(1, SeqCst)));
+        std::fs::create_dir_all(store::dir()).ok()?;
+        Some(Self { id: id.into(), file: File::create(&partial).ok()?, partial, path, written: 0, done: false })
+    }
+
+    fn finish(&mut self) {
+        self.done = self.file.flush().is_ok() && std::fs::rename(&self.partial, &self.path).is_ok();
+        if let Some(old) = store::old_song(&self.id).filter(|_| self.done) {
+            let _ = std::fs::remove_file(old); // replaced by the better copy
+        }
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.partial);
+        }
+    }
 }
 
 const CHUNK: u64 = 1024 * 1024;
@@ -265,6 +311,7 @@ impl HttpSource {
             pos: 0,
             len: u64::MAX,
             seekable: false,
+            save: None,
         };
         s.fetch()?;
         Ok(s)
@@ -296,11 +343,39 @@ impl HttpSource {
                 Ok((total, data)) => {
                     stats::downloaded(data.len());
                     (self.len, self.chunk, self.start) = (total, data, self.pos);
+                    self.keep();
                     return Ok(());
                 }
                 Err(e) if tries >= 3 => return Err(e),
                 Err(_) => thread::sleep(Duration::from_secs(1)),
             }
+        }
+    }
+}
+
+impl HttpSource {
+    /// Start saving; the first chunk is already here.
+    fn save_as(&mut self, id: &str, kind: &str) {
+        // Hour-long mixes are streamed, not stored.
+        if self.len <= 80_000_000 {
+            self.save = Saving::new(id, kind);
+            self.keep();
+        }
+    }
+
+    fn keep(&mut self) {
+        let Some(save) = &mut self.save else { return };
+        if save.written != self.start {
+            return;
+        }
+        if save.file.write_all(&self.chunk).is_err() {
+            self.save = None;
+            return;
+        }
+        save.written += self.chunk.len() as u64;
+        if save.written >= self.len {
+            save.finish();
+            self.save = None;
         }
     }
 }
@@ -342,45 +417,14 @@ impl MediaSource for HttpSource {
     }
 }
 
-/// Stereo resampler (cubic interpolation) from the file's rate to the device's.
-struct Resampler {
-    step: f64,
-    pos: f64,
-    frames: VecDeque<[f32; 2]>,
-}
-
-impl Resampler {
-    fn new(from: u32, to: u32) -> Self {
-        Self { step: from as f64 / to as f64, pos: 0.0, frames: VecDeque::from([[0.0; 2]]) }
-    }
-
-    fn push(&mut self, samples: &[f32], channels: usize, out: &mut Vec<f32>) {
-        self.frames
-            .extend(samples.chunks_exact(channels).map(|f| [f[0], f[channels.min(2) - 1]]));
-        while (self.pos as usize) + 3 < self.frames.len() {
-            let i = self.pos as usize;
-            let t = self.pos.fract() as f32;
-            for c in 0..2 {
-                let [a, b, d, e] = [0, 1, 2, 3].map(|k| self.frames[i + k][c]);
-                out.push(
-                    b + 0.5 * t * (d - a + t * (2.0 * a - 5.0 * b + 4.0 * d - e + t * (3.0 * (b - d) + e - a))),
-                );
-            }
-            self.pos += self.step;
-        }
-        let used = (self.pos as usize).min(self.frames.len());
-        self.frames.drain(..used);
-        self.pos -= used as f64;
-    }
-}
-
 /// An open song: the file on disk if we have it, the network otherwise.
 struct Song {
     format: Box<dyn FormatReader>,
     track: u32,
     params: CodecParameters,
-    bytes: u64, // size of the remote file, 0 for a local one
     secs: u32,
+    /// The network copy is being saved, so read all of it without waiting.
+    saving: bool,
 }
 
 fn probe(input: Box<dyn MediaSource>, extension: &str) -> Result<Song> {
@@ -395,29 +439,57 @@ fn probe(input: Box<dyn MediaSource>, extension: &str) -> Result<Song> {
     let track = format
         .tracks()
         .iter()
-        .find(|t| t.codec_params.codec == CODEC_TYPE_AAC)
+        .find(|t| [CODEC_TYPE_OPUS, CODEC_TYPE_AAC].contains(&t.codec_params.codec))
         .ok_or_else(|| anyhow!("no audio track"))?;
     let (track, params) = (track.id, track.codec_params.clone());
-    Ok(Song { format, track, params, bytes: 0, secs: 0 })
+    let length = params.time_base.zip(params.n_frames).map(|(base, n)| base.calc_time(n).seconds as u32);
+    Ok(Song { format, track, params, secs: length.unwrap_or(0), saving: false })
 }
 
-fn open(id: &str, cache: &Cache, seek: bool, wanted: impl Fn() -> bool) -> Result<Song> {
-    if let Some(path) = store::song_path(id).filter(|p| p.exists()) {
-        match File::open(&path).map_err(Into::into).and_then(|f| probe(Box::new(f), "aac")) {
-            Ok(song) => return Ok(Song { secs: saved_length(&path, song.params.sample_rate), ..song }),
-            Err(_) => drop(std::fs::remove_file(path)), // damaged: fetch it again
+/// A song from disk; a damaged file is removed so that it is fetched again.
+fn open_file(path: PathBuf) -> Option<Song> {
+    let extension = path.extension()?.to_str()?.to_string();
+    match File::open(&path).map_err(Into::into).and_then(|f| probe(Box::new(f), &extension)) {
+        // A .aac file has no length field.
+        Ok(song) if extension == "aac" => {
+            Some(Song { secs: saved_length(&path, song.params.sample_rate), ..song })
+        }
+        Ok(song) => Some(song),
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+            None
         }
     }
+}
+
+fn open_remote(id: &str, cache: &Cache, seek: bool, wanted: impl Fn() -> bool) -> Result<Song> {
     let source = resolve(id, cache, wanted)?;
     let mut remote = HttpSource::open(&source).inspect_err(|_| {
         cache.lock().unwrap().remove(id); // the URL may have expired
     })?;
     remote.seekable = seek;
-    let bytes = remote.len;
-    Ok(Song { bytes, secs: source.secs, ..probe(Box::new(remote), "m4a")? })
+    if !seek {
+        remote.save_as(id, source.kind);
+    }
+    let saving = !seek && remote.len <= 80_000_000;
+    Ok(Song { secs: source.secs, saving, ..probe(Box::new(remote), source.kind)? })
 }
 
-/// A saved .aac file has no length field: count its frames (1024 samples each).
+fn open(id: &str, cache: &Cache, seek: bool, wanted: impl Fn() -> bool) -> Result<Song> {
+    if let Some(song) = store::best_song(id).and_then(open_file) {
+        return Ok(song);
+    }
+    // A copy from an earlier version is upgraded when online.
+    let old = || store::old_song(id).and_then(open_file);
+    if online::offline() {
+        if let Some(song) = old() {
+            return Ok(song);
+        }
+    }
+    open_remote(id, cache, seek, wanted).or_else(|e| old().ok_or(e))
+}
+
+/// A saved .aac file: count its frames (1024 samples each).
 fn saved_length(path: &std::path::Path, rate: Option<u32>) -> u32 {
     let data = std::fs::read(path).unwrap_or_default();
     let (mut at, mut frames) = (0, 0u64);
@@ -430,55 +502,6 @@ fn saved_length(path: &std::path::Path, rate: Option<u32>) -> u32 {
         frames += 1;
     }
     rate.map_or(0, |r| (frames * 1024 / u64::from(r.max(1))) as u32)
-}
-
-/// Writes the audio packets of a song to disk; kept only if the song is complete.
-struct Saver {
-    file: BufWriter<File>,
-    partial: PathBuf,
-    path: PathBuf,
-    rate: u32,
-    channels: usize,
-    done: bool,
-}
-
-impl Saver {
-    fn new(id: &str, song: &Song) -> Option<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        // Hour-long mixes are streamed, not stored.
-        if song.bytes == 0 || song.bytes > 80_000_000 {
-            return None;
-        }
-        let path = store::song_path(id)?;
-        let partial = path.with_extension(format!("{}-{}.part", std::process::id(), NEXT.fetch_add(1, SeqCst)));
-        std::fs::create_dir_all(store::dir()).ok()?;
-        Some(Self {
-            file: BufWriter::new(File::create(&partial).ok()?),
-            partial,
-            path,
-            rate: song.params.sample_rate?,
-            channels: song.params.channels.map_or(2, |c| c.count()),
-            done: false,
-        })
-    }
-
-    fn write(&mut self, packet: &[u8]) -> Option<()> {
-        let header = store::adts_header(self.rate, self.channels, packet.len())?;
-        self.file.write_all(&header).ok()?;
-        self.file.write_all(packet).ok()
-    }
-
-    fn finish(mut self) {
-        self.done = self.file.flush().is_ok() && std::fs::rename(&self.partial, &self.path).is_ok();
-    }
-}
-
-impl Drop for Saver {
-    fn drop(&mut self) {
-        if !self.done {
-            let _ = std::fs::remove_file(&self.partial);
-        }
-    }
 }
 
 /// The next audio packet, or None at the end of the song.
@@ -495,16 +518,62 @@ fn next_packet(song: &mut Song) -> Result<Option<Packet>> {
 
 /// Put a song on disk without playing it.
 fn download(id: &str, cache: &Cache) -> Result<()> {
-    if store::has_song(id) {
+    if store::best_song(id).is_some() {
         return Ok(());
     }
-    let mut song = open(id, cache, false, || true)?;
-    let Some(mut saver) = Saver::new(id, &song) else { return Ok(()) };
-    while let Some(packet) = next_packet(&mut song)? {
-        saver.write(&packet.data).ok_or_else(|| anyhow!("cannot save the song"))?;
+    let source = resolve(id, cache, || true)?;
+    let mut remote = HttpSource::open(&source).inspect_err(|_| {
+        cache.lock().unwrap().remove(id);
+    })?;
+    remote.save_as(id, source.kind);
+    while remote.save.is_some() {
+        remote.pos = remote.start + remote.chunk.len() as u64;
+        remote.fetch()?;
     }
-    saver.finish();
     Ok(())
+}
+
+/// Whichever decoder the song needs; both give stereo.
+enum Sound {
+    Opus(Opus),
+    Aac(Box<dyn Decoder>, Option<SampleBuffer<f32>>),
+}
+
+impl Sound {
+    fn new(params: &CodecParameters) -> Result<(Self, u32)> {
+        if params.codec == CODEC_TYPE_OPUS {
+            let head = params.extra_data.as_deref().unwrap_or_default();
+            return Ok((Sound::Opus(Opus::new(head)?), audio::OPUS_RATE));
+        }
+        let rate = params.sample_rate.ok_or_else(|| anyhow!("unknown sample rate"))?;
+        let decoder = symphonia::default::get_codecs().make(params, &DecoderOptions::default())?;
+        Ok((Sound::Aac(decoder, None), rate))
+    }
+
+    /// Replace `out` with the interleaved stereo samples of `packet`.
+    fn decode(&mut self, packet: &Packet, out: &mut Vec<f32>) -> Result<()> {
+        out.clear();
+        match self {
+            Sound::Opus(opus) => out.extend_from_slice(opus.decode(&packet.data)),
+            Sound::Aac(decoder, samples) => {
+                let audio = match decoder.decode(packet) {
+                    Ok(a) => a,
+                    Err(MediaError::DecodeError(_)) => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                };
+                let spec = *audio.spec();
+                let channels = spec.channels.count().max(1);
+                let needed = audio.capacity() * channels;
+                if samples.as_ref().is_none_or(|s| s.capacity() < needed) {
+                    *samples = Some(SampleBuffer::new(audio.capacity() as u64, spec));
+                }
+                let Some(buffer) = samples else { return Ok(()) };
+                buffer.copy_interleaved_ref(audio);
+                out.extend(buffer.samples().chunks_exact(channels).flat_map(|f| [f[0], f[channels.min(2) - 1]]));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn decode(id: &str, at: f64, rate: u32, generation: u64, shared: &Shared, cache: &Cache) -> Result<()> {
@@ -513,41 +582,35 @@ fn decode(id: &str, at: f64, rate: u32, generation: u64, shared: &Shared, cache:
     if current() {
         shared.secs.store(song.secs, SeqCst);
     }
-    let source_rate = song.params.sample_rate.ok_or_else(|| anyhow!("unknown sample rate"))?;
-    let mut decoder = symphonia::default::get_codecs().make(&song.params, &DecoderOptions::default())?;
+    let (mut decoder, source_rate) = Sound::new(&song.params)?;
 
-    let mut skip_until = 0;
-    let mut saver = None;
+    // Frames to throw away: the decoder's warm-up, or what lies before a seek.
+    let mut skip = match &decoder {
+        Sound::Opus(opus) => opus.pre_skip,
+        Sound::Aac(..) => 0,
+    };
+    let time_base = song.params.time_base;
     if at > 0.0 {
-        let to = SeekTo::Time { time: Time::from(at), track_id: Some(song.track) };
-        skip_until = song.format.seek(SeekMode::Accurate, to)?.required_ts;
-    } else {
-        saver = Saver::new(id, &song);
+        // Land a little early, so the decoder has settled by the wanted moment.
+        let to = SeekTo::Time { time: Time::from((at - 0.2).max(0.0)), track_id: Some(song.track) };
+        song.format.seek(SeekMode::Accurate, to)?;
+        skip = 0;
     }
+    let mut aim = (at > 0.0).then_some(at);
 
     let limit = rate as usize * 2 * BUFFER_SECONDS;
     let mut resampler = Resampler::new(source_rate, rate);
-    let mut samples: Option<SampleBuffer<f32>> = None;
+    let mut decoded = Vec::new();
     let mut out = Vec::new();
     let mut waiting = VecDeque::new(); // compressed, so a whole song is only a few MB
     let mut ended = false;
     while current() {
         let hungry = shared.buffer.lock().unwrap().len() <= limit;
         // When saving, take the whole song from the network as fast as it comes.
-        if !ended && (saver.is_some() && !(hungry && !waiting.is_empty()) || hungry && waiting.is_empty()) {
+        if !ended && (song.saving && !(hungry && !waiting.is_empty()) || hungry && waiting.is_empty()) {
             match next_packet(&mut song)? {
-                Some(packet) => {
-                    if saver.as_mut().is_some_and(|s| s.write(&packet.data).is_none()) {
-                        saver = None;
-                    }
-                    waiting.push_back(packet);
-                }
-                None => {
-                    ended = true;
-                    if let Some(s) = saver.take() {
-                        s.finish();
-                    }
-                }
+                Some(packet) => waiting.push_back(packet),
+                None => ended = true,
             }
             continue;
         }
@@ -556,23 +619,21 @@ fn decode(id: &str, at: f64, rate: u32, generation: u64, shared: &Shared, cache:
             continue;
         }
         let Some(packet) = waiting.pop_front() else { break };
-        let audio = match decoder.decode(&packet) {
-            Ok(a) => a,
-            Err(MediaError::DecodeError(_)) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if packet.ts() + packet.dur() <= skip_until {
-            continue;
+        decoder.decode(&packet, &mut decoded)?;
+        if let (Some(wanted), Some(base)) = (aim, time_base) {
+            let time = base.calc_time(packet.ts());
+            let start = time.seconds as f64 + time.frac;
+            let early = ((wanted - start) * f64::from(source_rate)).max(0.0) as usize;
+            if early >= decoded.len() / 2 {
+                continue;
+            }
+            skip = early;
+            aim = None;
         }
-        let spec = *audio.spec();
-        let needed = audio.capacity() * spec.channels.count();
-        if samples.as_ref().is_none_or(|s| s.capacity() < needed) {
-            samples = Some(SampleBuffer::new(audio.capacity() as u64, spec));
-        }
-        let Some(buf) = samples.as_mut() else { continue };
-        buf.copy_interleaved_ref(audio);
+        let dropped = skip.min(decoded.len() / 2);
+        skip -= dropped;
         out.clear();
-        resampler.push(buf.samples(), spec.channels.count(), &mut out);
+        resampler.push(&decoded[dropped * 2..], &mut out);
         {
             let mut buffer = shared.buffer.lock().unwrap();
             if !current() {

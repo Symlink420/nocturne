@@ -23,19 +23,42 @@ fn safe(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-pub fn song_path(id: &str) -> Option<PathBuf> {
-    safe(id).then(|| dir().join(format!("{id}.aac")))
+/// Saved songs are YouTube's own file, byte for byte: Opus (webm), or AAC (m4a)
+/// for the few without it. `.aac` is what earlier versions wrote.
+const BEST: [&str; 2] = ["webm", "m4a"];
+const OLD: &str = "aac";
+
+pub fn song_path(id: &str, extension: &str) -> Option<PathBuf> {
+    safe(id).then(|| dir().join(format!("{id}.{extension}")))
+}
+
+fn existing(id: &str, extensions: &[&str]) -> Option<PathBuf> {
+    extensions.iter().filter_map(|e| song_path(id, e)).find(|p| p.exists())
+}
+
+/// The saved song in full quality.
+pub fn best_song(id: &str) -> Option<PathBuf> {
+    existing(id, &BEST)
+}
+
+/// A copy from an earlier version, good enough when offline.
+pub fn old_song(id: &str) -> Option<PathBuf> {
+    existing(id, &[OLD])
 }
 
 pub fn has_song(id: &str) -> bool {
-    song_path(id).is_some_and(|p| p.exists())
+    best_song(id).is_some() || old_song(id).is_some()
 }
 
 pub fn saved_songs() -> HashSet<String> {
     fs::read_dir(dir())
         .into_iter()
         .flatten()
-        .filter_map(|e| Some(e.ok()?.file_name().to_str()?.strip_suffix(".aac")?.to_string()))
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            let (id, extension) = name.split_once('.')?;
+            (BEST.contains(&extension) || extension == OLD).then(|| id.to_string())
+        })
         .collect()
 }
 
@@ -209,25 +232,4 @@ pub fn home_saved_at() -> u64 {
         .ok()
         .and_then(|t: SystemTime| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs())
-}
-
-/// The 7-byte header that turns a raw AAC-LC packet into a playable .aac stream.
-pub fn adts_header(sample_rate: u32, channels: usize, len: usize) -> Option<[u8; 7]> {
-    const RATES: [u32; 13] =
-        [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
-    let rate = RATES.iter().position(|&r| r == sample_rate)? as u8;
-    let channels = u8::try_from(channels).ok().filter(|c| (1..=7).contains(c))?;
-    let size = len + 7;
-    if size >= 1 << 13 {
-        return None;
-    }
-    Some([
-        0xFF,
-        0xF1,
-        (1 << 6) | (rate << 2) | (channels >> 2),
-        ((channels & 3) << 6) | (size >> 11) as u8,
-        (size >> 3) as u8,
-        (((size & 7) as u8) << 5) | 0x1F,
-        0xFC,
-    ])
 }

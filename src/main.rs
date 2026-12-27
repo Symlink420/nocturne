@@ -1,5 +1,6 @@
 mod api;
 mod app;
+mod audio;
 mod auth;
 mod hotkeys;
 mod library;
@@ -212,7 +213,7 @@ fn replay(player: &mut player::Player, id: &str) -> Result<()> {
     if let Some(e) = player.take_error() {
         bail!("cached playback: {e}");
     }
-    let file = store::song_path(id).and_then(|p| std::fs::metadata(p).ok());
+    let file = store::best_song(id).and_then(|p| std::fs::metadata(p).ok());
     let Some(file) = file else { bail!("the song was not saved") };
     println!("Length on disk: {}s", player.secs());
     println!(
