@@ -83,7 +83,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(BG).fg(TEXT)), area);
     let player_height = if area.height >= 22 && app.visualizer { 11 } else { 6 };
-    let warning_height = u16::from(app.offline);
+    let warning_height = u16::from(app.offline || app.expired);
     let [header, warning, body, now, hints] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(warning_height),
@@ -101,6 +101,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let style = Style::new().bg(Color::Rgb(255, 190, 90)).fg(BG).add_modifier(Modifier::BOLD);
         f.render_widget(Paragraph::new(text).style(style), warning);
     }
+    if app.expired && !app.offline {
+        let text = " !  SIGNED OUT: your YouTube session expired. Press g to sign in again.";
+        let style = Style::new().bg(PINK).fg(BG).add_modifier(Modifier::BOLD);
+        f.render_widget(Paragraph::new(text).style(style), warning);
+    }
     draw_library(f, app, left);
     draw_tracks(f, app, right);
     draw_player(f, app, now);
@@ -108,6 +113,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     f.render_widget(Paragraph::new(hint).style(Style::new().fg(DIM)), hints);
     if app.help {
         draw_help(f, area);
+    }
+    if app.ask_login {
+        draw_sign_in(f, area);
     }
     if let Some((row, waiting)) = app.editor {
         draw_shortcuts(f, app, area, row, waiting);
@@ -382,6 +390,22 @@ fn draw_shortcuts(f: &mut Frame, app: &App, area: Rect, selected: usize, waiting
     );
 }
 
+fn draw_sign_in(f: &mut Frame, area: Rect) {
+    let width = 64.min(area.width);
+    let height = 9.min(area.height);
+    let popup = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+    let text = if crate::auth::method() == crate::auth::Method::Extension {
+        " Open the browser that has the nocturne extension:\n it reconnects by itself within a few minutes.\n\n Enter   sign in another way now\n Esc     later (press g any time)"
+    } else {
+        " YouTube no longer accepts your saved sign-in.\n\n\n Enter   sign in again now\n Esc     later (press g any time)"
+    };
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(text).style(Style::new().bg(BG).fg(TEXT)).block(panel(gradient("Session expired"), true)),
+        popup,
+    );
+}
+
 fn draw_help(f: &mut Frame, area: Rect) {
     let keys = [
         ("Tab / Esc", "switch panel / back to library"),
@@ -401,6 +425,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("l", "like the current song"),
         ("d", "save list offline (played songs too)"),
         ("u", "update lists from YouTube"),
+        ("g", "sign in (again)"),
         ("[  ]", "previous / next library section"),
         ("q", "quit"),
     ];

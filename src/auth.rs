@@ -117,6 +117,25 @@ fn reg(args: &[&str]) -> bool {
 }
 
 /// Write the extension to disk and tell the browsers where this program is.
+/// When the saved session last changed.
+pub fn session_stamp() -> Option<std::time::SystemTime> {
+    fs::metadata(cookie_file()).and_then(|m| m.modified()).ok()
+}
+
+/// The browser starts the program named in host.json. If this one has been moved,
+/// renamed or updated since, point the link at it, or the extension talks to a
+/// file that is gone or old.
+pub fn repair_link() {
+    let host = data_dir().join("host.json");
+    let Ok(text) = fs::read_to_string(&host) else { return };
+    let Ok(mut link) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    if link["path"].as_str().map(std::path::Path::new) != Some(exe.as_path()) {
+        link["path"] = json!(exe);
+        let _ = fs::write(host, link.to_string());
+    }
+}
+
 fn install() -> Result<PathBuf> {
     let extension = data_dir().join("extension");
     fs::create_dir_all(&extension)?;

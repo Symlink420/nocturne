@@ -51,8 +51,14 @@ impl Net {
             yt = self.get()?;
         }
         match yt.signed_in() {
-            Ok(true) => Ok(yt),
-            Ok(false) => Err("Session expired: run nocturne login".into()),
+            Ok(true) => {
+                EXPIRED.store(false, SeqCst);
+                Ok(yt)
+            }
+            Ok(false) => {
+                EXPIRED.store(true, SeqCst);
+                Err("Session expired: press g to sign in".into())
+            }
             Err(e) => Err(e.to_string()),
         }
     }
@@ -72,12 +78,16 @@ pub fn songs(count: usize) -> String {
     format!("{count} song{}", if count == 1 { "" } else { "s" })
 }
 
+/// Set when YouTube stops accepting the saved session.
+static EXPIRED: AtomicBool = AtomicBool::new(false);
+
 pub enum Msg {
     Library(Result<Vec<Playlist>, String>),
     Tracks(u64, String, Result<Vec<Track>, String>),
     Refreshed(String, Result<Vec<Track>, String>),
     Radio(String, Result<Vec<Track>, String>),
     Notice(String),
+    Checked,
     Recs(Result<Recs, String>),
     Home(Result<Vec<Shelf>, String>),
 }
@@ -130,6 +140,13 @@ pub struct App {
     home_asked: Option<Instant>,
     /// What the screen last knew about the connection.
     pub offline: bool,
+    /// The saved session no longer works.
+    pub expired: bool,
+    /// The "sign in again" box is on screen.
+    pub ask_login: bool,
+    /// The screen is about to be handed to the sign-in menu.
+    pub wants_login: bool,
+    session_stamp: Option<SystemTime>,
     hotkeys: Option<Hotkeys>,
     pressed: Option<Receiver<Action>>,
     taken_rx: Option<Receiver<Vec<usize>>>,
@@ -195,6 +212,10 @@ impl App {
             home: Vec::new(),
             home_asked: None,
             offline: false,
+            expired: false,
+            ask_login: false,
+            wants_login: false,
+            session_stamp: None,
             hotkeys: None,
             pressed: None,
             taken_rx: None,
@@ -358,6 +379,7 @@ impl App {
 
     /// Show what is on disk at once; go online only if there is nothing or it is old.
     pub fn start(&mut self) {
+        self.check_session();
         self.saved = store::saved_songs();
         self.history = store::history();
         self.recs = store::recs();
@@ -380,6 +402,31 @@ impl App {
                 self.fetch_library();
             }
         }
+    }
+
+    /// Find out in the background whether the saved session still works.
+    fn check_session(&mut self) {
+        self.session_stamp = auth::session_stamp();
+        if self.session_stamp.is_none() || online::offline() {
+            return;
+        }
+        self.spawn(|net| {
+            let _ = net.account(); // records the answer
+            Msg::Checked
+        });
+    }
+
+    /// Back from the sign-in menu: the account may be another one.
+    pub fn signed_in_again(&mut self) {
+        self.playlists = store::library().unwrap_or_default();
+        self.home = store::home();
+        self.recs = store::recs();
+        self.recs_at = None;
+        self.home_asked = None;
+        self.rebuild();
+        self.check_session();
+        self.fetch_library();
+        self.update_home(true);
     }
 
     /// Fetch the home page when it is due (or at once if `forced`).
@@ -670,6 +717,7 @@ impl App {
             }
             Msg::Radio(_, Err(e)) => self.say(format!("Radio: {e}")),
             Msg::Notice(text) => self.say(text),
+            Msg::Checked => {}
             Msg::Recs(Ok(recs)) => {
                 self.recs = Some(recs);
                 self.rebuild();
@@ -791,7 +839,22 @@ impl App {
                 }
             }
         }
+        let expired = EXPIRED.load(SeqCst);
+        if expired != self.expired {
+            self.expired = expired;
+            self.ask_login = expired; // ask once, the warning line stays
+            if !expired {
+                self.say("Signed in again");
+                self.home_asked = None;
+                self.fetch_library();
+                self.update_home(false);
+            }
+        }
         if self.scanned.elapsed() > Duration::from_secs(3) {
+            // The browser extension may have sent a new session by itself.
+            if self.expired && auth::session_stamp() != self.session_stamp {
+                self.check_session();
+            }
             self.scanned = Instant::now();
             self.saved = store::saved_songs();
         }
@@ -912,6 +975,15 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.ask_login {
+            self.ask_login = false;
+            match key.code {
+                KeyCode::Enter | KeyCode::Char('g') => self.wants_login = true,
+                KeyCode::Char('q') => self.quit = true,
+                _ => {}
+            }
+            return;
+        }
         if let Some((row, waiting)) = self.editor {
             return self.edit_key(key, row, waiting);
         }
@@ -999,6 +1071,7 @@ impl App {
                 }
             }
             KeyCode::Char('l') => self.like(),
+            KeyCode::Char('g') => self.wants_login = true,
             KeyCode::Char('K') => self.editor = Some((0, false)),
             KeyCode::Char('d') => self.download_list(),
             KeyCode::Char(']') => self.jump(true),

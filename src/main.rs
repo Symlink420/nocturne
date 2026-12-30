@@ -13,6 +13,8 @@ mod ui;
 use anyhow::{bail, Result};
 use ratatui::{
     crossterm::{
+        cursor::Show,
+        terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
         event::{
             self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
         },
@@ -72,6 +74,7 @@ fn run() -> Result<()> {
         }
     }
 
+    auth::repair_link();
     online::watch();
     let settings = load_settings();
     let player = player::Player::new(settings.0)?;
@@ -117,6 +120,11 @@ fn event_loop(terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBacken
                 app.bars.iter_mut().for_each(|b| *b = 0.0);
             }
         }
+        if app.wants_login {
+            app.wants_login = false;
+            sign_in(terminal)?;
+            app.signed_in_again();
+        }
         terminal.draw(|f| ui::draw(f, app))?;
 
         let end = std::time::Instant::now() + app.frame_time().min(Duration::from_millis(100));
@@ -134,6 +142,21 @@ fn event_loop(terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBacken
             changed = true;
         }
     }
+    Ok(())
+}
+
+/// Leave the player screen for the sign-in menu, then come back. Music goes on.
+fn sign_in(terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::BufWriter<std::io::Stdout>>>) -> Result<()> {
+    let _ = execute!(stdout(), DisableMouseCapture, DisableFocusChange, LeaveAlternateScreen, Show);
+    disable_raw_mode()?;
+    if let Err(e) = auth::login() {
+        println!("{e}");
+    }
+    println!("\nPress Enter to go back to the player.");
+    let _ = std::io::stdin().read_line(&mut String::new());
+    enable_raw_mode()?;
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture, EnableFocusChange)?;
+    terminal.clear()?;
     Ok(())
 }
 

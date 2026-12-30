@@ -83,6 +83,7 @@ For the lowest memory use, run it in the classic console:
 | `u` | refresh from YouTube |
 | `v` | visualizer |
 | `K` | change the background shortcuts |
+| `g` | sign in again |
 | `?` | all keys |
 | `q` | quit |
 
